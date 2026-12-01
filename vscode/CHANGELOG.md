@@ -31,6 +31,13 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   `foreach` over an array is `int|string`.
 - Swapping variables (`[$from, $to] = [$to, $from]`) keeps their types.
 - `array_sum()` and `array_product()` give `float|int`.
+- A `/** @var UserModel $userModel */` comment types the variable of the next line, for values
+  the code can't describe, such as `model(setting('Auth.userProvider'))`. ViewSense's own block
+  never overrides the analysis.
+- Promoted constructor properties (`__construct(public User $user)`) are read like other
+  properties.
+- CodeIgniter 4: Shield models are models too (`find()`, `findAll()`, `where()`...), and every
+  model has a `pager` property of type `\CodeIgniter\Pager\Pager`.
 
 ## [0.1.1] - 2026-11-24
 

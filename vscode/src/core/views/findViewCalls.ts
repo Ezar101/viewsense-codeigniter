@@ -9,9 +9,11 @@ import {
   type PhpNode,
 } from '../php/ast';
 import { ClassIndex } from '../php/classIndex';
+import { parseDocTags, parsePropertyTag } from '../php/docblock';
 import { NameContext } from '../php/names';
 import type { ViewCallRule } from '../project/config';
 import { parsePhp } from '../php/parser';
+import { parseDocType } from '../types/docType';
 import { inferType, typeFromDeclaration, type InferenceContext } from '../types/inferType';
 import {
   arrayShape,
@@ -68,6 +70,8 @@ interface Scope {
   readonly arrays: Map<string, Map<string, PhpType>>;
   /** Data set so far on each CodeIgniter 4 renderer variable, e.g. `$renderer->setVar()`. */
   readonly renderers: Map<string, Map<string, PhpType>>;
+  /** Types from a `/** @var Type $name *\/` comment on the statement being walked. */
+  readonly declared: Map<string, PhpType>;
 }
 
 type Keys = Map<string, PhpType>;
@@ -124,6 +128,10 @@ export function analyzeViewFile(
     enter(node) {
       names.enter(node);
       const scope = currentScope();
+      for (const [name, type] of declaredVariables(node, names)) {
+        scope.variables.set(name, type);
+        scope.declared.set(name, type);
+      }
       if (isFunctionLike(node)) {
         scopes.push(newScope());
         trackParameters(node, currentScope(), context);
@@ -144,6 +152,10 @@ export function analyzeViewFile(
       if (isFunctionLike(node)) {
         scopes.pop();
       }
+      // The comment only wins over the assignment of its own statement.
+      if (Array.isArray(node.leadingComments)) {
+        currentScope().declared.clear();
+      }
       names.leave(node);
     },
   });
@@ -152,7 +164,38 @@ export function analyzeViewFile(
 }
 
 function newScope(): Scope {
-  return { variables: new Map(), arrays: new Map(), renderers: new Map() };
+  return { variables: new Map(), arrays: new Map(), renderers: new Map(), declared: new Map() };
+}
+
+/**
+ * `/** @var \App\Models\UserModel $userModel *\/` before a statement: the standard way to type a
+ * variable the code can't describe, such as `model(setting('Auth.userProvider'))`. The comments
+ * of ViewSense's own block are skipped: an out-of-date block must not override the analysis.
+ */
+function declaredVariables(node: PhpNode, names: NameContext): Map<string, PhpType> {
+  const declared = new Map<string, PhpType>();
+  const comments = Array.isArray(node.leadingComments) ? node.leadingComments.filter(isNode) : [];
+  if (comments.some((comment) => String(comment.value).includes('viewsense:'))) {
+    return declared;
+  }
+  for (const comment of comments) {
+    const text = String(comment.value);
+    if (!text.startsWith('/**')) {
+      continue;
+    }
+    for (const tag of parseDocTags(text)) {
+      const variable = tag.name === 'var' ? parsePropertyTag(tag.text) : null;
+      if (variable !== null) {
+        const type = parseDocType(
+          variable.type,
+          (name) => names.resolveName(name),
+          names.currentClass,
+        );
+        declared.set(variable.name, type);
+      }
+    }
+  }
+  return declared;
 }
 
 function toVariables(keys: Keys): ViewVariable[] {
@@ -477,7 +520,7 @@ function trackAssignment(node: PhpNode, scope: Scope, context: InferenceContext)
   const target = variableName(left);
   if (target !== null) {
     if (operator === '=') {
-      scope.variables.set(target, inferType(right, context));
+      scope.variables.set(target, scope.declared.get(target) ?? inferType(right, context));
       scope.arrays.set(target, readArrayKeys(right, scope, context));
       const renderer = rendererData(right, scope, context);
       if (renderer === null) {

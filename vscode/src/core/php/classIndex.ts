@@ -17,7 +17,30 @@ export interface ClassInfo {
   readonly constants: ReadonlyMap<string, PhpType>;
 }
 
-const CODEIGNITER_4_MODEL = 'codeigniter\\model';
+/**
+ * Base models outside the project (in `vendor/`), with the type their `find()` gives when the
+ * model doesn't set `$returnType`. CodeIgniter's own default is `array`; Shield's user model
+ * returns its `User` entity.
+ */
+const CODEIGNITER_4_MODEL_BASES: Readonly<Record<string, string>> = {
+  'codeigniter\\model': 'array',
+  'codeigniter\\shield\\models\\usermodel': '\\CodeIgniter\\Shield\\Entities\\User',
+};
+
+/** Properties every CodeIgniter 4 model has, declared in the framework. */
+const CODEIGNITER_4_MODEL_PROPERTIES: Readonly<Record<string, string>> = {
+  pager: '\\CodeIgniter\\Pager\\Pager',
+};
+
+/** The framework base model a chain of project classes ends with, or `null`. */
+function modelBaseOf(chain: ClassInfo[]): string | null {
+  const parent = key(chain.at(-1)?.parent ?? '');
+  if (parent in CODEIGNITER_4_MODEL_BASES) {
+    return parent;
+  }
+  // Shield's other models (groups, permissions, logins...) are CodeIgniter models too.
+  return parent.startsWith('codeigniter\\shield\\models\\') ? 'codeigniter\\model' : null;
+}
 
 /** CodeIgniter 4 model methods that return the model itself, so calls can be chained. */
 const MODEL_CHAIN_METHODS = new Set([
@@ -140,7 +163,10 @@ export class ClassIndex {
           return type;
         }
       }
-      return undefined;
+      const frameworkProperty = CODEIGNITER_4_MODEL_PROPERTIES[property];
+      return frameworkProperty !== undefined && modelBaseOf(chain) !== null
+        ? phpType(frameworkProperty)
+        : undefined;
     });
   }
 
@@ -154,9 +180,9 @@ export class ClassIndex {
           return type;
         }
       }
-      const last = chain.at(-1);
-      if (last !== undefined && key(last.parent ?? '') === CODEIGNITER_4_MODEL) {
-        return modelMethodType(chain, name);
+      const base = modelBaseOf(chain);
+      if (base !== null) {
+        return modelMethodType(chain, name, base);
       }
       return undefined;
     });
@@ -237,7 +263,7 @@ function mergeChains(
 }
 
 /** Return type of the built-in methods of a CodeIgniter 4 model. */
-function modelMethodType(chain: ClassInfo[], method: string): PhpType | undefined {
+function modelMethodType(chain: ClassInfo[], method: string, base: string): PhpType | undefined {
   const first = chain[0];
   if (first === undefined) {
     return undefined;
@@ -246,9 +272,9 @@ function modelMethodType(chain: ClassInfo[], method: string): PhpType | undefine
     return phpType(classTypeName(first.name));
   }
 
-  // CodeIgniter's own default for $returnType is 'array'.
   const row =
-    chain.find((info) => info.modelReturnType !== null)?.modelReturnType ?? phpType('array');
+    chain.find((info) => info.modelReturnType !== null)?.modelReturnType ??
+    phpType(CODEIGNITER_4_MODEL_BASES[base] ?? 'array');
   switch (method) {
     case 'find':
     case 'first':

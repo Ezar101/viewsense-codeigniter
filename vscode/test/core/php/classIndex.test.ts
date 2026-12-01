@@ -1,13 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { buildClassIndex } from '../../../src/core/php/indexClasses';
 import { formatType } from '../../../src/core/types/phpType';
-import { findViewCalls } from '../../../src/core/views/findViewCalls';
+import type { ViewCallRule } from '../../../src/core/project/config';
+import { analyzeViewFile } from '../../../src/core/views/findViewCalls';
 
 /**
  * Builds the index from several snippets (one per file), then gives the type of each variable
  * passed to the views of the last snippet.
  */
 function viewTypes(...files: string[]): Record<string, string> {
+  return typesOfLastFile(files, []);
+}
+
+/** Same as `viewTypes()`, with a `render()` project method as in a `.viewsense.json` file. */
+function viewTypesWithRender(...files: string[]): Record<string, string> {
+  return typesOfLastFile(files, [
+    { kind: 'method', name: 'render', viewArgument: 0, dataArgument: 1, layout: null },
+  ]);
+}
+
+function typesOfLastFile(files: string[], viewCalls: ViewCallRule[]): Record<string, string> {
   const sources = files.map((code, index) => ({
     code: `<?php\n${code}`,
     path: `${String(index)}.php`,
@@ -18,7 +30,9 @@ function viewTypes(...files: string[]): Record<string, string> {
     return {};
   }
 
-  const variables = findViewCalls(last.code, last.path, classes).flatMap((call) => call.variables);
+  const variables = analyzeViewFile(last.code, last.path, { classes, viewCalls }).calls.flatMap(
+    (call) => call.variables,
+  );
   return Object.fromEntries(variables.map(({ name, type }) => [name, formatType(type)]));
 }
 
@@ -256,6 +270,84 @@ describe('function calls', () => {
       'namespace App\\Helpers; use App\\Entities\\Product; function first_product(): Product {}';
     expect(viewTypes(helpers, "view('home', ['p' => first_product()]);")).toEqual({
       p: '\\App\\Entities\\Product',
+    });
+  });
+});
+
+describe('CodeIgniter 4 projects with Shield', () => {
+  const MODELS = `
+    namespace App\\Models;
+    use App\\Entities\\User;
+    use CodeIgniter\\Shield\\Models\\UserModel as ShieldUserModel;
+    class UserModel extends ShieldUserModel {
+      protected $returnType = User::class;
+      /** @return User[] */
+      public function getOrganizationMembers(int $orgId): array { return []; }
+    }
+    class PostModel extends \\CodeIgniter\\Model {}
+    class GroupModel extends \\CodeIgniter\\Shield\\Models\\GroupModel {}
+  `;
+
+  it('reads a model typed with an inline @var comment', () => {
+    const controller = `
+      namespace App\\Controllers;
+      use App\\Models\\UserModel;
+      class Directory {
+        public function show() {
+          /** @var UserModel $userModel */
+          $userModel = model(setting('Auth.userProvider'));
+          $untyped = model(setting('Auth.userProvider'));
+          return $this->render('directory/show', [
+            'members' => $userModel->getOrganizationMembers(1),
+            'participants' => $userModel->select('users.*')->join('cp', 'x')->where('a', 1)->findAll(),
+            'untyped' => $untyped,
+          ]);
+        }
+      }
+    `;
+    expect(viewTypesWithRender(MODELS, controller)).toEqual({
+      members: '\\App\\Entities\\User[]',
+      participants: '\\App\\Entities\\User[]',
+      untyped: 'mixed',
+    });
+  });
+
+  it('types the pager of a model, and Shield models without $returnType', () => {
+    const controller = `
+      use App\\Models\\PostModel;
+      use App\\Models\\GroupModel;
+      $model = model(PostModel::class);
+      view('posts', ['pager' => $model->pager, 'groups' => (new GroupModel())->findAll()]);
+    `;
+    expect(viewTypes(MODELS, controller)).toEqual({
+      pager: '\\CodeIgniter\\Pager\\Pager',
+      groups: 'array[]',
+    });
+  });
+
+  it('reads promoted constructor properties', () => {
+    const event = `
+      namespace App\\Events;
+      use App\\Entities\\Organization;
+      use App\\Entities\\User;
+      final readonly class NewMemberAdded {
+        public function __construct(public User $user, public Organization $organization, public string $tempPassword, int $notAProperty) {}
+      }
+    `;
+    const listener = `
+      use App\\Events\\NewMemberAdded;
+      function handle(NewMemberAdded $event) {
+        view('emails/member_added', [
+          'user' => $event->user,
+          'tempPassword' => $event->tempPassword,
+          'none' => $event->notAProperty,
+        ]);
+      }
+    `;
+    expect(viewTypes(event, listener)).toEqual({
+      user: '\\App\\Entities\\User',
+      tempPassword: 'string',
+      none: 'mixed',
     });
   });
 });

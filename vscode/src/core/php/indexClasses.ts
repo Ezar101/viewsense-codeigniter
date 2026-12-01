@@ -1,6 +1,6 @@
 import { inferType, typeFromDeclaration, type InferenceContext } from '../types/inferType';
 import { parseDocType } from '../types/docType';
-import { phpType, unionTypes, type PhpType } from '../types/phpType';
+import { MIXED, phpType, unionTypes, type PhpType } from '../types/phpType';
 import {
   identifierName,
   isFunctionLike,
@@ -198,6 +198,31 @@ function readMethod(
   const returnType = declaredReturnType(method, docType, context);
   if (name !== null && returnType !== undefined) {
     builder.methods.set(name.toLowerCase(), returnType);
+  }
+  if (name?.toLowerCase() === '__construct') {
+    readPromotedProperties(method, builder, context);
+  }
+}
+
+/** `public function __construct(public User $user)` declares the property `$user` (PHP 8.0). */
+function readPromotedProperties(
+  constructor: PhpNode,
+  builder: ClassBuilder,
+  context: InferenceContext,
+): void {
+  for (const parameter of nodeArray(constructor.arguments)) {
+    // A visibility keyword (public, protected, private) makes the parameter a property.
+    const promoted = typeof parameter.flags === 'number' && parameter.flags > 0;
+    const name = identifierName(parameter.name);
+    if (!promoted || name === null || builder.properties.has(name)) {
+      continue;
+    }
+    builder.properties.set(
+      name,
+      isNode(parameter.type)
+        ? typeFromDeclaration(parameter.type, parameter.nullable === true, context)
+        : MIXED,
+    );
   }
 }
 
