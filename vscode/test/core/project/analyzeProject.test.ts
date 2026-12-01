@@ -135,10 +135,11 @@ describe('analyzeProject', () => {
         errors: 'array',
         product: '\\Product',
       },
-      // The partial gets the variables of products/list, and `$product` from its foreach.
-      'application/views/partials/product_card.php': { ...listVariables, product: '\\Product' },
+      // `$product` from the foreach of products/list. The partial uses none of the variables it
+      // inherits from products/list, so it doesn't list them.
+      'application/views/partials/product_card.php': { product: '\\Product' },
       // From `include_view()`, declared in .viewsense.json.
-      'application/views/partials/pagination.php': listVariables,
+      'application/views/partials/pagination.php': { page: 'int|string' },
     });
   });
 
@@ -160,11 +161,7 @@ describe('analyzeProject', () => {
       },
       'app/Views/layouts/main.php': { this: '\\ViewSense_CI4_View' },
       // From products/index (view() in a foreach) and products/show ($this->include()).
-      'app/Views/partials/product_card.php': {
-        title: 'string',
-        products: '\\App\\Entities\\Product[]',
-        product: '\\App\\Entities\\Product|null',
-      },
+      'app/Views/partials/product_card.php': { product: '\\App\\Entities\\Product|null' },
     });
   });
 
@@ -204,11 +201,31 @@ describe('analyzeProject', () => {
     }
 
     const { views } = await analyzeProject(project, files);
-    expect([...(views.get('app/Views/a.php')?.keys() ?? [])].sort()).toEqual([
-      'fromA',
-      'fromB',
-      'n',
-    ]);
+    // `fromA` comes back to a.php through b.php, but a.php never uses it.
+    expect([...(views.get('app/Views/a.php')?.keys() ?? [])].sort()).toEqual(['fromB', 'n']);
+  });
+
+  it('keeps the inherited variables a partial uses, through nested partials', async () => {
+    const files = memoryFiles({
+      spark: '',
+      'app/Controllers/Shop.php':
+        "<?php view('shop', ['title' => 'Shop', 'count' => 3, 'user' => new \\App\\User()]);",
+      'app/Views/shop.php': "<?= view('partials/header', ['active' => 'shop']) ?>",
+      // Uses $title (inherited) and $active (passed), not $count; includes another partial.
+      'app/Views/partials/header.php': "<h1><?= $title ?></h1><?= view('partials/user_menu') ?>",
+      // Uses $user, inherited through header.php, which itself doesn't use it.
+      'app/Views/partials/user_menu.php': '<p><?= $user->name ?></p>',
+    });
+
+    const { views } = await analyze(files);
+    const names = (path: string): string[] => [...(views.get(path)?.keys() ?? [])].sort();
+
+    expect(names('app/Views/shop.php')).toEqual(['count', 'title', 'user']);
+    expect(names('app/Views/partials/header.php')).toEqual(['active', 'title']);
+    expect(names('app/Views/partials/user_menu.php')).toEqual(['user']);
+    expect(formatType(views.get('app/Views/partials/user_menu.php')?.get('user') ?? [])).toBe(
+      '\\App\\User',
+    );
   });
 
   it('generates the class of $this for each version', async () => {

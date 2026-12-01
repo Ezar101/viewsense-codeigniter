@@ -84,6 +84,8 @@ export async function analyzeProject(
   );
 
   let received = new Map<string, ViewVariables>();
+  // Names each view file gets from a call itself or from shared data, not from a parent view.
+  let explicit = new Map<string, Set<string>>();
   let calls: ViewCall[] = [];
   let signature = '';
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
@@ -95,15 +97,19 @@ export async function analyzeProject(
     );
     const results = [...codeResults, ...viewResults];
     const shared = results.flatMap(({ analysis }) => analysis.shared);
+    const explicitThisRound = new Map<string, Set<string>>();
     calls = results.flatMap(({ path, analysis }) =>
-      analysis.calls.map((call) =>
-        withContext(
-          call,
-          sharedFor(call.fromClass, shared, classes),
-          isView(path) ? viewsBefore.get(path) : undefined,
-        ),
-      ),
+      analysis.calls.map((call) => {
+        const sharedVariables = sharedFor(call.fromClass, shared, classes);
+        const names = explicitThisRound.get(viewFilePath(project, call.view)) ?? new Set();
+        for (const name of [...call.variables.map((v) => v.name), ...sharedVariables.keys()]) {
+          names.add(name);
+        }
+        explicitThisRound.set(viewFilePath(project, call.view), names);
+        return withContext(call, sharedVariables, isView(path) ? viewsBefore.get(path) : undefined);
+      }),
     );
+    explicit = explicitThisRound;
 
     received = toViewFiles(calls);
     const next = describe(received);
@@ -113,7 +119,8 @@ export async function analyzeProject(
     signature = next;
   }
 
-  const views = new Map(received);
+  const codeByPath = new Map(sources.map(({ code, path }) => [path, code]));
+  const views = keepUsedInheritedVariables(received, explicit, codeByPath);
   const missingViews = [
     ...new Set(
       calls
@@ -210,6 +217,30 @@ function withContext(
     variables.set(name, type);
   }
   return { ...call, variables: [...variables].map(([name, type]) => ({ name, type })) };
+}
+
+/**
+ * A partial inherits every variable of every view that includes it: in CodeIgniter they're all
+ * reachable at runtime, but a partial shared by many views would get a long list it mostly
+ * ignores. Keep the variables passed to the view itself, and only the inherited ones it uses.
+ * The full list still flows down to nested partials while the rounds run.
+ */
+function keepUsedInheritedVariables(
+  received: ReadonlyMap<string, ViewVariables>,
+  explicit: ReadonlyMap<string, ReadonlySet<string>>,
+  codeByPath: ReadonlyMap<string, string>,
+): Map<string, ViewVariables> {
+  const views = new Map<string, ViewVariables>();
+  for (const [path, variables] of received) {
+    const passed = explicit.get(path) ?? new Set<string>();
+    // Our own block lists the variables, so look at the view without it.
+    const body = removeHintBlock(codeByPath.get(path) ?? '');
+    const kept = [...variables].filter(
+      ([name]) => passed.has(name) || new RegExp(`\\$${name}\\b`).test(body),
+    );
+    views.set(path, new Map(kept));
+  }
+  return views;
 }
 
 /** A text that changes when any view variable or type changes. */

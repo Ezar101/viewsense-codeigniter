@@ -13,6 +13,9 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   knows the return type of common PHP functions and CodeIgniter helpers (`sprintf`,
   `number_format`, `count`, `site_url`, `form_open`...), and reads the native return type or
   `@return` of your own helper functions.
+- Partial views no longer list every variable of every view that includes them: they keep the
+  variables passed to them, and only the inherited ones they use. A partial shared by many
+  views went from dozens of `@var` lines to a few.
 
 ## [0.1.1] - 2026-11-24
 
