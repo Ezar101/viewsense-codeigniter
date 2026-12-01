@@ -13,7 +13,14 @@ import { NameContext } from '../php/names';
 import type { ViewCallRule } from '../project/config';
 import { parsePhp } from '../php/parser';
 import { inferType, typeFromDeclaration, type InferenceContext } from '../types/inferType';
-import { itemTypeOf, MIXED, phpType, type PhpType } from '../types/phpType';
+import {
+  arrayShape,
+  elementTypeOf,
+  itemTypeOf,
+  MIXED,
+  phpType,
+  type PhpType,
+} from '../types/phpType';
 
 /** A variable a view receives, with the type guessed from the calling code. */
 export interface ViewVariable {
@@ -389,19 +396,81 @@ function trackParameters(node: PhpNode, scope: Scope, context: InferenceContext)
   }
 }
 
-/** `foreach ($products as $product)`: `$product` gets the item type of `$products`. */
+/**
+ * `foreach ($products as $key => $product)`: `$product` gets the item type of `$products`, and
+ * `$key` an array key (`int|string`) when `$products` is a known array.
+ */
 function trackForeach(node: PhpNode, scope: Scope, context: InferenceContext): void {
-  const value = variableName(node.value);
-  if (value === null || !isNode(node.source)) {
+  if (!isNode(node.source)) {
     return;
   }
-  scope.variables.set(value, itemTypeOf(inferType(node.source, context)));
+  const sourceType = inferType(node.source, context);
+  const value = variableName(node.value);
+  if (value !== null) {
+    scope.variables.set(value, itemTypeOf(sourceType));
+  }
+  const key = variableName(node.key);
+  if (key !== null) {
+    scope.variables.set(key, isArrayType(sourceType) ? phpType('int', 'string') : MIXED);
+  }
+}
+
+function isArrayType(type: PhpType): boolean {
+  const arrays = type.filter((name) => name !== 'null');
+  return (
+    arrays.length > 0 &&
+    arrays.every((name) => name === 'array' || name.endsWith('[]') || name.startsWith('array{'))
+  );
+}
+
+/**
+ * The type to destructure: for an array written in the code, such as `[$to, $from]`, the type of
+ * each element, so that `[$from, $to] = [$to, $from]` keeps both types.
+ */
+function destructuredType(right: PhpNode, context: InferenceContext): PhpType {
+  if (right.kind !== 'array') {
+    return inferType(right, context);
+  }
+  const entries = nodeArray(right.items).map((item, position): [string, PhpType] => {
+    const key = item.kind === 'entry' && isNode(item.key) ? stringValue(item.key) : null;
+    const value = item.kind === 'entry' ? item.value : item;
+    return [key ?? String(position), isNode(value) ? inferType(value, context) : MIXED];
+  });
+  return phpType(arrayShape(entries));
+}
+
+/**
+ * `[$links, $offset] = ...`, `list($a, , $b) = ...` and `['name' => $name] = ...`: each variable
+ * gets the type of its element, e.g. from `@return array{0: string, 1: int}`.
+ */
+function trackDestructuring(list: PhpNode, valueType: PhpType, scope: Scope): void {
+  nodeArray(list.items).forEach((item, position) => {
+    // A skipped position (`list($a, , $b)`) is a `noop` node: it still counts.
+    const target = item.kind === 'entry' ? variableName(item.value) : null;
+    if (target === null) {
+      return;
+    }
+    const key = isNode(item.key)
+      ? (stringValue(item.key) ?? numberValue(item.key))
+      : String(position);
+    scope.variables.set(target, key === null ? MIXED : elementTypeOf(valueType, key));
+  });
+}
+
+/** `0` or `12` as text, for a number literal used as an array key. */
+function numberValue(node: PhpNode): string | null {
+  return node.kind === 'number' && typeof node.value === 'string' ? node.value : null;
 }
 
 /** Records `$x = ...`, `$data = [...]`, `$data += [...]` and `$data['key'] = ...`. */
 function trackAssignment(node: PhpNode, scope: Scope, context: InferenceContext): void {
   const { left, right, operator } = node;
   if (!isNode(right)) {
+    return;
+  }
+
+  if (operator === '=' && isNode(left) && left.kind === 'list') {
+    trackDestructuring(left, destructuredType(right, context), scope);
     return;
   }
 

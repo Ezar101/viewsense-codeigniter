@@ -133,7 +133,12 @@ describe('properties and methods', () => {
         }
       }
     `;
-    expect(viewTypes(code)).toEqual({ made: '\\Base', featured: '\\Product', parent: '\\Base' });
+    // `static` is the class the method is called on, and parent:: forwards the calling class.
+    expect(viewTypes(code)).toEqual({
+      made: '\\Product',
+      featured: '\\Product',
+      parent: '\\Product',
+    });
   });
 
   it('ignores method calls on scalar types', () => {
@@ -252,6 +257,216 @@ describe('function calls', () => {
     expect(viewTypes(helpers, "view('home', ['p' => first_product()]);")).toEqual({
       p: '\\App\\Entities\\Product',
     });
+  });
+});
+
+describe('constants', () => {
+  it('reads define(), const and class constants, also from a parent class', () => {
+    const constants = `
+      defined('ORDER_STATE') OR define('ORDER_STATE', ['pending' => 'En attente', 'paid' => 'Payee']);
+      const MAX_ITEMS = 50;
+      class Admin_Controller {
+        protected const ITEMS_PER_PAGE = 20;
+      }
+      class Setting extends Admin_Controller {
+        private const CONTACT_FIELDS = ['email' => 'E-mail', 'phone' => 'Phone'];
+        public const string LABEL = 'Settings';
+        public function index() {
+          $this->load->view('setting', [
+            'status' => ORDER_STATE,
+            'label' => ORDER_STATE['pending'],
+            'max' => MAX_ITEMS,
+            'perPage' => self::ITEMS_PER_PAGE,
+            'parentPerPage' => parent::ITEMS_PER_PAGE,
+            'fields' => self::CONTACT_FIELDS,
+            'title' => Setting::LABEL,
+            'unknown' => UNDEFINED_CONSTANT,
+          ]);
+        }
+      }
+    `;
+    expect(viewTypes(constants)).toEqual({
+      status: 'string[]',
+      label: 'string',
+      max: 'int',
+      perPage: 'int',
+      parentPerPage: 'int',
+      fields: 'string[]',
+      title: 'string',
+      unknown: 'mixed',
+    });
+  });
+});
+
+describe('late static binding', () => {
+  it('gives the called model for a base model method that returns static', () => {
+    const models = `
+      class MY_Model extends CI_Model {
+        public function findOneBy(array $criteria): ?static { return null; }
+        /** @return static[] */
+        public function findBy(array $criteria): array { return []; }
+      }
+      class Service_model extends MY_Model {
+        public ?string $description = null;
+        public function getImage(): string { return ''; }
+      }
+    `;
+    const controller = `
+      class Service extends CI_Controller {
+        public function show() {
+          $this->load->model('Service_model', 'service');
+          $service = $this->service->findOneBy(['slug' => 'a']);
+          $this->load->view('Service/show', [
+            'service' => $service,
+            'services' => $this->service->findBy([]),
+            'pageDescription' => $service->description ?? '',
+            'pageImage' => $service->getImage(),
+          ]);
+        }
+      }
+    `;
+    expect(viewTypes(models, controller)).toEqual({
+      service: '\\Service_model|null',
+      services: '\\Service_model[]',
+      pageDescription: 'string',
+      pageImage: 'string',
+    });
+  });
+});
+
+describe('arrays in the code', () => {
+  it('keeps both types when two variables are swapped', () => {
+    const code = `
+      function index(?string $from, int $page) {
+        $to = 'now';
+        [$from, $to] = [$to, $from];
+        view('list', ['from' => $from, 'to' => $to]);
+      }
+    `;
+    expect(viewTypes(code)).toEqual({ from: 'string', to: 'string|null' });
+  });
+
+  it('prefers a typed list over an empty array, and types foreach keys and items', () => {
+    const code = `
+      /** @return Product[] */
+      function products(): array { return []; }
+      $list = rand() ? products() : [];
+      foreach ($list as $key => $product) {
+        view('box', ['key' => $key, 'product' => $product, 'list' => $list]);
+      }
+      foreach ($unknown as $other => $item) { view('other', ['other' => $other]); }
+    `;
+    expect(viewTypes(code)).toEqual({
+      key: 'int|string',
+      product: '\\Product',
+      list: '\\Product[]',
+      other: 'mixed',
+    });
+  });
+});
+
+describe('classes that share a name', () => {
+  it('follows the parents of each controller of the same name', () => {
+    const bases = `
+      class Admin_Controller extends CI_Controller {
+        /** @return array{0: string, 1: int} */
+        protected function paginate(string $uri): array { return ['', 0]; }
+      }
+      class Customer_Controller extends CI_Controller {
+        protected int $userId;
+      }
+    `;
+    // controllers/admin/Review.php, then controllers/customer/Review.php
+    const adminReview = `
+      class Review extends Admin_Controller {
+        public function index() {
+          [$pagination, $offset] = $this->paginate('reviews');
+          $this->load->view('Admin/Review/index', ['pagination' => $pagination, 'offset' => $offset]);
+        }
+      }
+    `;
+    const customerReview = 'class Review extends Customer_Controller {}';
+
+    expect(viewTypes(bases, customerReview, adminReview)).toEqual({
+      pagination: 'string',
+      offset: 'int',
+    });
+  });
+});
+
+describe('array shapes', () => {
+  const PAGINATOR = `
+    class Paginator {
+      /** @return array{0: string, 1: int} */
+      public function get_pagination(string $url, int $total): array { return ['', 0]; }
+      /** @return array{links: string, offset: int, pages: Product[]} */
+      public function details(): array { return []; }
+    }
+  `;
+
+  it('types the variables of a destructuring', () => {
+    const controller = `
+      /** @property Paginator $paginator */
+      class Orders {
+        public function index() {
+          [$pagination, $offset] = $this->paginator->get_pagination('/orders', 10);
+          list(, $second) = $this->paginator->get_pagination('/orders', 10);
+          ['links' => $links, 'pages' => $pages] = $this->paginator->details();
+          [$a, $b, $extra] = $this->paginator->get_pagination('/orders', 10);
+          view('orders', [
+            'pagination' => $pagination,
+            'offset' => $offset,
+            'second' => $second,
+            'links' => $links,
+            'pages' => $pages,
+            'extra' => $extra,
+          ]);
+        }
+      }
+    `;
+    expect(viewTypes(PAGINATOR, controller)).toEqual({
+      pagination: 'string',
+      offset: 'int',
+      second: 'int',
+      links: 'string',
+      pages: '\\Product[]',
+      extra: 'mixed',
+    });
+  });
+
+  it('types an element read with a literal key, and any element of a list', () => {
+    const controller = `
+      /** @property Paginator $paginator */
+      class Orders {
+        public function index(array $ids) {
+          $result = $this->paginator->get_pagination('/orders', 10);
+          $details = $this->paginator->details();
+          view('orders', [
+            'first' => $result[0],
+            'offset' => $result[1],
+            'links' => $details['links'],
+            'page' => $details['pages'][$ids[0]],
+            'whole' => $result,
+          ]);
+        }
+      }
+    `;
+    expect(viewTypes(PAGINATOR, controller)).toEqual({
+      first: 'string',
+      offset: 'int',
+      links: 'string',
+      page: '\\Product',
+      whole: 'array{0: string, 1: int}',
+    });
+  });
+
+  it('gives the item type of a shape in a foreach', () => {
+    const code = `
+      /** @return array{0: string, 1: int} */
+      function pair(): array { return ['', 0]; }
+      foreach (pair() as $value) { view('item', ['value' => $value]); }
+    `;
+    expect(viewTypes(code)).toEqual({ value: 'int|string' });
   });
 });
 

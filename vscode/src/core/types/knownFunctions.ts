@@ -49,6 +49,8 @@ const KNOWN_FUNCTIONS: Readonly<Record<string, readonly string[]>> = {
   json_encode: ['string', 'false'],
   // PHP: numbers
   abs: ['float', 'int'],
+  array_product: ['float', 'int'],
+  array_sum: ['float', 'int'],
   ceil: ['float'],
   count: ['int'],
   floatval: ['float'],

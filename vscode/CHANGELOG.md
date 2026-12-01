@@ -16,6 +16,21 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Partial views no longer list every variable of every view that includes them: they keep the
   variables passed to them, and only the inherited ones they use. A partial shared by many
   views went from dozens of `@var` lines to a few.
+- Array shapes such as `@return array{0: string, 1: int}` keep the type of each element:
+  `[$links, $offset] = $paginator->get_pagination(...)` now gives `string` and `int`, and so do
+  `$result[0]` and `$row['name']`.
+- Two classes with the same name, such as `controllers/admin/Review.php` and
+  `controllers/customer/Review.php` in CodeIgniter 3, no longer hide each other: each one keeps
+  the methods of its own parent.
+- Constants have a type: `define('ORDER_STATE', [...])`, `const MAX = 50;` and class constants
+  such as `self::ITEMS_PER_PAGE`, also from a parent class.
+- `static` as a return type gives the class the method is called on: `findOneBy(): ?static`
+  declared in `MY_Model` gives `Service_model|null` on `$this->service->findOneBy()`.
+- An array written in the code with values of one type is a typed list: `['a' => 'x']` gives
+  `string[]`. `Product[]|array` (a list, or an empty `[]`) becomes `Product[]`, and the key of a
+  `foreach` over an array is `int|string`.
+- Swapping variables (`[$from, $to] = [$to, $from]`) keeps their types.
+- `array_sum()` and `array_product()` give `float|int`.
 
 ## [0.1.1] - 2026-11-24
 

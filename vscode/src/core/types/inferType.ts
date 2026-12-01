@@ -1,8 +1,9 @@
 import { identifierName, isNode, nodeArray, stringValue, type PhpNode } from '../php/ast';
 import type { ClassIndex } from '../php/classIndex';
 import { classTypeName, type NameContext } from '../php/names';
+import { arrayOf } from './docType';
 import { knownFunctionType } from './knownFunctions';
-import { MIXED, phpType, unionTypes, type PhpType } from './phpType';
+import { elementTypeOf, itemTypeOf, MIXED, phpType, unionTypes, type PhpType } from './phpType';
 
 export interface InferenceContext {
   readonly names: NameContext;
@@ -62,6 +63,13 @@ const BOOLEAN_OPERATORS = new Set([
   'instanceof',
 ]);
 
+/**
+ * `static` as a return type means "the class the method is called on": `Service_model` for
+ * `$this->service->findOneBy()`, even though `findOneBy()` is declared in `MY_Model`. It stays
+ * as `static` in the class index and is replaced when the method is called.
+ */
+const STATIC_TYPE = phpType('static');
+
 /** Guesses the type of a PHP expression. Returns `mixed` when it can't tell. */
 export function inferType(node: PhpNode, context: InferenceContext): PhpType {
   switch (node.kind) {
@@ -76,7 +84,12 @@ export function inferType(node: PhpNode, context: InferenceContext): PhpType {
     case 'nullkeyword':
       return phpType('null');
     case 'array':
-      return phpType('array');
+      return inferArrayLiteral(node, context);
+    case 'name':
+      // A constant, e.g. `ORDER_STATE` from `define('ORDER_STATE', [...])`.
+      return typeof node.name === 'string'
+        ? (context.classes.constantType(node.name) ?? MIXED)
+        : MIXED;
     case 'cast':
       return phpType(CAST_TYPES[String(node.type)] ?? 'mixed');
     case 'new':
@@ -89,8 +102,9 @@ export function inferType(node: PhpNode, context: InferenceContext): PhpType {
     case 'call':
       return inferCall(node, context);
     case 'staticlookup':
-      // `Product::class` is the class name as a string.
-      return identifierName(node.offset) === 'class' ? phpType('string') : MIXED;
+      return inferClassConstant(node, context);
+    case 'offsetlookup':
+      return inferOffset(node, context);
     case 'retif':
       return inferTernary(node, context);
     case 'bin':
@@ -124,8 +138,12 @@ function readDeclaredType(node: PhpNode, context: InferenceContext): PhpType {
   }
   if (node.kind === 'typereference' && typeof node.name === 'string') {
     const name = node.name.toLowerCase();
-    if (name === 'self' || name === 'static') {
+    if (name === 'self') {
       return classType(context.names.currentClass);
+    }
+    if (name === 'static') {
+      // Late static binding: replaced by the class the method is called on, see memberType().
+      return STATIC_TYPE;
     }
     return phpType(BUILTIN_TYPES.has(name) ? name : 'mixed');
   }
@@ -185,9 +203,7 @@ function inferCall(node: PhpNode, context: InferenceContext): PhpType {
     return MIXED;
   }
   if (what.kind === 'staticlookup') {
-    return memberType(classType(context.names.resolveClass(what.what)), (className) =>
-      context.classes.methodReturnType(className, method),
-    );
+    return inferStaticCall(what.what, method, context);
   }
   if (what.kind === 'propertylookup' || what.kind === 'nullsafepropertylookup') {
     const type = memberType(inferType(what.what, context), (className) =>
@@ -253,17 +269,89 @@ function memberType(
     if (type === undefined) {
       return MIXED;
     }
-    types.push(type);
+    types.push(bindStatic(type, alternative));
   }
   return types.length === 0 ? MIXED : unionTypes(...types);
+}
+
+/**
+ * `Product::make()`, `self::featured()`, `parent::make()`. PHP forwards the calling class through
+ * `self::`, `parent::` and `static::`, so `static` then means the class of the current code.
+ */
+function inferStaticCall(target: PhpNode, method: string, context: InferenceContext): PhpType {
+  const className = context.names.resolveClass(target);
+  if (className === null) {
+    return MIXED;
+  }
+  const type = context.classes.methodReturnType(className, method);
+  if (type === undefined) {
+    return MIXED;
+  }
+  const forwards = ['selfreference', 'parentreference', 'staticreference'].includes(target.kind);
+  const calledClass = forwards ? (context.names.currentClass ?? className) : className;
+  return bindStatic(type, classTypeName(calledClass));
+}
+
+/** Replaces `static` (and `static[]`) with the class a method is called on. */
+function bindStatic(type: PhpType, className: string): PhpType {
+  return phpType(
+    ...type.map((name) =>
+      name === 'static' ? className : name === 'static[]' ? `${className}[]` : name,
+    ),
+  );
+}
+
+/** An array written in the code: `['a', 'b']` gives `string[]`, mixed values give `array`. */
+function inferArrayLiteral(node: PhpNode, context: InferenceContext): PhpType {
+  const values = nodeArray(node.items)
+    .map((item) => (item.kind === 'entry' ? item.value : item))
+    .filter(isNode)
+    .filter((value) => value.kind !== 'noop');
+  if (values.length === 0) {
+    return phpType('array');
+  }
+  const itemType = unionTypes(...values.map((value) => inferType(value, context)));
+  // One item type only: `string|int` items would wrongly give `string[]|int[]`.
+  return itemType.length === 1 ? arrayOf(itemType) : phpType('array');
+}
+
+/** `Product::class`, `self::ITEMS_PER_PAGE`, `Order_model::STATUS_PAID`. */
+function inferClassConstant(node: PhpNode, context: InferenceContext): PhpType {
+  const constant = identifierName(node.offset);
+  if (constant === 'class') {
+    return phpType('string');
+  }
+  const className = isNode(node.what) ? context.names.resolveClass(node.what) : null;
+  if (constant === null || className === null) {
+    return MIXED;
+  }
+  return context.classes.classConstantType(className, constant) ?? MIXED;
 }
 
 function isThis(node: PhpNode): boolean {
   return node.kind === 'variable' && node.name === 'this';
 }
 
+/** `$pair[0]`, `$row['name']`, or `$products[$i]` for any element of a list. */
+function inferOffset(node: PhpNode, context: InferenceContext): PhpType {
+  if (!isNode(node.what)) {
+    return MIXED;
+  }
+  const arrayType = inferType(node.what, context);
+  const offset = node.offset;
+  const key =
+    stringValue(offset) ??
+    (isNode(offset) && offset.kind === 'number' && typeof offset.value === 'string'
+      ? offset.value
+      : null);
+  return key === null ? itemTypeOf(arrayType) : elementTypeOf(arrayType, key);
+}
+
 function isClassName(type: string): boolean {
-  return !type.endsWith('[]') && !BUILTIN_TYPES.has(type);
+  // Array shapes (`array{...}`) and lists (`Product[]`) have no members to look up.
+  return (
+    !type.endsWith('[]') && !type.includes('{') && type !== 'static' && !BUILTIN_TYPES.has(type)
+  );
 }
 
 function inferNew(node: PhpNode, context: InferenceContext): PhpType {

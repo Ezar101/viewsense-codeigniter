@@ -13,6 +13,8 @@ export interface ClassInfo {
   readonly methods: ReadonlyMap<string, PhpType>;
   /** CodeIgniter 4 model `$returnType`, e.g. `\App\Entities\Product`, or `null` if not set. */
   readonly modelReturnType: PhpType | null;
+  /** Type of each class constant, e.g. `ITEMS_PER_PAGE` to `int`. */
+  readonly constants: ReadonlyMap<string, PhpType>;
 }
 
 const CODEIGNITER_4_MODEL = 'codeigniter\\model';
@@ -39,9 +41,15 @@ const MODEL_CHAIN_METHODS = new Set([
 /** Guards against `class A extends B` / `class B extends A` loops in broken code. */
 const MAX_PARENTS = 32;
 
-/** Classes of a project, to find the type of a property or of a method's return value. */
+/**
+ * Classes of a project, to find the type of a property or of a method's return value.
+ *
+ * Several classes can share a name: CodeIgniter 3 loads one controller per request, so
+ * `controllers/admin/Review.php` and `controllers/customer/Review.php` can both declare `Review`.
+ * The index keeps them all, follows the parents of each, and merges what they say.
+ */
 export class ClassIndex {
-  private readonly classes = new Map<string, ClassInfo>();
+  private readonly classes = new Map<string, ClassInfo[]>();
   /**
    * CodeIgniter 3 adds what `$this->load->model()` and `->library()` load to the
    * CodeIgniter instance, so any controller, model or view can reach it through `$this`.
@@ -49,9 +57,37 @@ export class ClassIndex {
   private readonly instanceProperties = new Map<string, PhpType>();
   /** Return types of the project's own functions (helpers), keyed by lowercase short name. */
   private readonly functions = new Map<string, PhpType>();
+  /** Types of global constants (`define()` and `const`), keyed by short name. */
+  private readonly constants = new Map<string, PhpType>();
+
+  /** A constant declared twice (e.g. in two environments) gets the union of its types. */
+  addConstant(name: string, type: PhpType): void {
+    const short = name.split('\\').at(-1) ?? name;
+    const known = this.constants.get(short);
+    this.constants.set(short, known === undefined ? type : unionTypes(known, type));
+  }
+
+  /** Type of a global constant such as `ORDER_STATE`. Constant names are case-sensitive. */
+  constantType(name: string): PhpType | undefined {
+    return this.constants.get(name.split('\\').at(-1) ?? name);
+  }
+
+  /** Type of a class constant such as `self::ITEMS_PER_PAGE`, looking in parent classes too. */
+  classConstantType(className: string, constant: string): PhpType | undefined {
+    return mergeChains(this.chainsOf(className), (chain) => {
+      for (const info of chain) {
+        const type = info.constants.get(constant);
+        if (type !== undefined) {
+          return type;
+        }
+      }
+      return undefined;
+    });
+  }
 
   add(info: ClassInfo): void {
-    this.classes.set(key(info.name), info);
+    const known = this.classes.get(key(info.name)) ?? [];
+    this.classes.set(key(info.name), [...known, info]);
   }
 
   addFunction(name: string, returnType: PhpType): void {
@@ -75,9 +111,12 @@ export class ClassIndex {
     return this.instanceProperties.get(name);
   }
 
-  /** Accepts a type name as written in a `PhpType`, e.g. `\App\Models\ProductModel`. */
+  /**
+   * Accepts a type name as written in a `PhpType`, e.g. `\App\Models\ProductModel`. With several
+   * classes of that name, gives the first one.
+   */
   find(name: string): ClassInfo | undefined {
-    return this.classes.get(key(name));
+    return this.classes.get(key(name))?.[0];
   }
 
   /**
@@ -86,7 +125,7 @@ export class ClassIndex {
    */
   findByShortName(shortName: string): ClassInfo | null {
     const wanted = shortName.toLowerCase();
-    const matches = [...this.classes.values()].filter(
+    const matches = this.allClasses().filter(
       (info) => (info.name.split('\\').at(-1) ?? '').toLowerCase() === wanted,
     );
     return matches.length === 1 ? (matches[0] ?? null) : null;
@@ -94,31 +133,33 @@ export class ClassIndex {
 
   /** Type of a property, looking in parent classes too. */
   propertyType(className: string, property: string): PhpType | undefined {
-    for (const info of this.ancestors(className)) {
-      const type = info.properties.get(property);
-      if (type !== undefined) {
-        return type;
+    return mergeChains(this.chainsOf(className), (chain) => {
+      for (const info of chain) {
+        const type = info.properties.get(property);
+        if (type !== undefined) {
+          return type;
+        }
       }
-    }
-    return undefined;
+      return undefined;
+    });
   }
 
   /** Return type of a method, looking in parent classes and in CodeIgniter 4 models. */
   methodReturnType(className: string, method: string): PhpType | undefined {
     const name = method.toLowerCase();
-    const chain = this.ancestors(className);
-    for (const info of chain) {
-      const type = info.methods.get(name);
-      if (type !== undefined) {
-        return type;
+    return mergeChains(this.chainsOf(className), (chain) => {
+      for (const info of chain) {
+        const type = info.methods.get(name);
+        if (type !== undefined) {
+          return type;
+        }
       }
-    }
-
-    const last = chain.at(-1);
-    if (last !== undefined && key(last.parent ?? '') === CODEIGNITER_4_MODEL) {
-      return modelMethodType(chain, name);
-    }
-    return undefined;
+      const last = chain.at(-1);
+      if (last !== undefined && key(last.parent ?? '') === CODEIGNITER_4_MODEL) {
+        return modelMethodType(chain, name);
+      }
+      return undefined;
+    });
   }
 
   /** Everything CodeIgniter 3 loaded into its instance, by property name. */
@@ -129,8 +170,8 @@ export class ClassIndex {
   /** Classes that extend `ancestor`, directly or through other project classes. */
   subclassesOf(ancestor: string): ClassInfo[] {
     const wanted = key(ancestor);
-    return [...this.classes.values()].filter((info) =>
-      this.ancestors(info.name).some((parent) => key(parent.parent ?? '') === wanted),
+    return this.allClasses().filter((info) =>
+      this.chainFrom(info).some((parent) => key(parent.parent ?? '') === wanted),
     );
   }
 
@@ -139,32 +180,60 @@ export class ClassIndex {
    * outside the project (e.g. `ci_controller`).
    */
   lineage(className: string): string[] {
-    const chain = this.ancestors(className);
-    const names = [key(className), ...chain.map((info) => key(info.parent ?? ''))];
-    return [...new Set(names.filter((name) => name !== ''))];
+    const parents = this.chainsOf(className)
+      .flat()
+      .map((info) => key(info.parent ?? ''));
+    return [...new Set([key(className), ...parents].filter((name) => name !== ''))];
   }
 
-  /** Properties of a class and its parents. A child class wins over its parent. */
+  /**
+   * Properties of a class and its parents. A child class wins over its parent; classes that
+   * share the name merge their types.
+   */
   allProperties(className: string): Map<string, PhpType> {
     const properties = new Map<string, PhpType>();
-    for (const info of this.ancestors(className).reverse()) {
-      for (const [name, type] of info.properties) {
-        properties.set(name, type);
+    for (const chain of this.chainsOf(className)) {
+      const ofChain = new Map<string, PhpType>();
+      for (const info of [...chain].reverse()) {
+        for (const [name, type] of info.properties) {
+          ofChain.set(name, type);
+        }
+      }
+      for (const [name, type] of ofChain) {
+        const known = properties.get(name);
+        properties.set(name, known === undefined ? type : unionTypes(known, type));
       }
     }
     return properties;
   }
 
-  /** The class and its known parents, starting with the class itself. */
-  private ancestors(className: string): ClassInfo[] {
+  private allClasses(): ClassInfo[] {
+    return [...this.classes.values()].flat();
+  }
+
+  /** One chain per class of that name: the class, then its known parents. */
+  private chainsOf(className: string): ClassInfo[][] {
+    return (this.classes.get(key(className)) ?? []).map((info) => this.chainFrom(info));
+  }
+
+  private chainFrom(start: ClassInfo): ClassInfo[] {
     const chain: ClassInfo[] = [];
-    let current = this.find(className);
+    let current: ClassInfo | undefined = start;
     while (current !== undefined && chain.length < MAX_PARENTS && !chain.includes(current)) {
       chain.push(current);
       current = current.parent === null ? undefined : this.find(current.parent);
     }
     return chain;
   }
+}
+
+/** Asks each chain, and merges the answers of the chains that have one. */
+function mergeChains(
+  chains: ClassInfo[][],
+  lookup: (chain: ClassInfo[]) => PhpType | undefined,
+): PhpType | undefined {
+  const types = chains.map(lookup).filter((type): type is PhpType => type !== undefined);
+  return types.length === 0 ? undefined : unionTypes(...types);
 }
 
 /** Return type of the built-in methods of a CodeIgniter 4 model. */

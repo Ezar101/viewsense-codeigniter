@@ -12,7 +12,7 @@ import {
   type PhpNode,
 } from './ast';
 import { ClassIndex, type ClassInfo } from './classIndex';
-import { docTagsOf, parseMethodTag, parsePropertyTag } from './docblock';
+import { docTagsOf, parseMethodTag, parsePropertyTag, splitLeadingType } from './docblock';
 import { classTypeName, NameContext } from './names';
 import { parsePhp } from './parser';
 
@@ -24,6 +24,7 @@ interface ClassBuilder {
   readonly methods: Map<string, PhpType>;
   /** Types of `$this->x = ...` assignments, used for properties without a declared type. */
   readonly assigned: Map<string, PhpType>;
+  readonly constants: Map<string, PhpType>;
   modelReturnType: PhpType | null;
 }
 
@@ -63,6 +64,11 @@ export function indexFile(code: string, fileName: string, index: ClassIndex): vo
         functionDepth += 1;
       } else if (node.kind === 'call') {
         trackLoaderCall(node, index);
+        trackDefine(node, index, context);
+      } else if (node.kind === 'constantstatement') {
+        readConstants(node, context, (name, type) => {
+          index.addConstant(name, type);
+        });
       } else if (node.kind === 'assign' && functionDepth > 0) {
         trackPropertyAssignment(node, builders.at(-1), context);
       }
@@ -88,6 +94,7 @@ function readClass(node: PhpNode, names: NameContext, context: InferenceContext)
     properties: new Map(),
     methods: new Map(),
     assigned: new Map(),
+    constants: new Map(),
     modelReturnType: null,
   };
   const docType = (text: string): PhpType =>
@@ -113,9 +120,43 @@ function readClass(node: PhpNode, names: NameContext, context: InferenceContext)
       readProperties(member, builder, docType, context);
     } else if (member.kind === 'method') {
       readMethod(member, builder, docType, context);
+    } else if (member.kind === 'classconstant') {
+      readConstants(member, context, (name, type) => builder.constants.set(name, type));
     }
   }
   return builder;
+}
+
+/**
+ * `const ITEMS_PER_PAGE = 20;` in a class, or `const TOP = 5;` in a file. A typed class constant
+ * (`const string NAME = ...`, PHP 8.3) keeps its declared type; otherwise the value gives it.
+ */
+function readConstants(
+  statement: PhpNode,
+  context: InferenceContext,
+  add: (name: string, type: PhpType) => void,
+): void {
+  const declared = isNode(statement.type)
+    ? typeFromDeclaration(statement.type, statement.nullable === true, context)
+    : null;
+  for (const constant of nodeArray(statement.constants)) {
+    const name = identifierName(constant.name);
+    if (name !== null && isNode(constant.value)) {
+      add(name, declared ?? inferType(constant.value, context));
+    }
+  }
+}
+
+/** `define('ORDER_STATE', [...])`, as in CodeIgniter 3 `config/constants.php`. */
+function trackDefine(node: PhpNode, index: ClassIndex, context: InferenceContext): void {
+  if (!isNode(node.what) || node.what.kind !== 'name' || identifierName(node.what) !== 'define') {
+    return;
+  }
+  const [nameArgument, value] = nodeArray(node.arguments);
+  const name = stringValue(nameArgument);
+  if (name !== null && value !== undefined) {
+    index.addConstant(name, inferType(value, context));
+  }
 }
 
 function readProperties(
@@ -142,7 +183,7 @@ function readProperties(
       );
     } else if (varTag !== undefined) {
       // `@var Type` or `@var Type $name`: only the type matters here.
-      builder.properties.set(name, docType(varTag.text.split(/\s+/)[0] ?? ''));
+      builder.properties.set(name, docType(splitLeadingType(varTag.text)[0]));
     }
   }
 }
@@ -184,7 +225,8 @@ function declaredReturnType(
 ): PhpType | undefined {
   const returnTag = docTagsOf(node).find((tag) => tag.name === 'return');
   if (returnTag !== undefined) {
-    return docType(returnTag.text.split(/\s+/)[0] ?? '');
+    // `@return array{0: string, 1: int}` holds spaces: read the whole type, not the first word.
+    return docType(splitLeadingType(returnTag.text)[0]);
   }
   return isNode(node.type)
     ? typeFromDeclaration(node.type, node.nullable === true, context)
@@ -247,6 +289,7 @@ function finishClass(builder: ClassBuilder): ClassInfo {
     properties,
     methods: builder.methods,
     modelReturnType: builder.modelReturnType,
+    constants: builder.constants,
   };
 }
 

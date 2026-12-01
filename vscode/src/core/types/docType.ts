@@ -1,5 +1,5 @@
 import { classTypeName } from '../php/names';
-import { MIXED, phpType, unionTypes, type PhpType } from './phpType';
+import { arrayShape, MIXED, phpType, splitTopLevel, unionTypes, type PhpType } from './phpType';
 
 /** Resolves a class name written in a docblock to its fully qualified name. */
 export type ClassNameResolver = (name: string) => string;
@@ -28,8 +28,11 @@ const KEYWORDS: Readonly<Record<string, string>> = {
 /** Generic types whose last parameter is the type of their items: `array<int, Product>`. */
 const LIST_TYPES = new Set(['array', 'list', 'non-empty-array', 'non-empty-list', 'iterable']);
 
-/** Keywords that mean "the class this docblock belongs to". */
-const SELF_TYPES = new Set(['self', 'static', '$this']);
+/**
+ * Keywords that mean "the class the method is called on" (late static binding). They're kept as
+ * `static` and replaced when the method is called. `self` is the class of the docblock itself.
+ */
+const STATIC_TYPES = new Set(['static', '$this']);
 
 /**
  * Reads a PHPDoc type such as `?Product`, `Product[]|null`, `array<int, Product>` or
@@ -77,18 +80,59 @@ function parseSingle(
   }
 
   const lower = text.toLowerCase();
-  if (SELF_TYPES.has(lower)) {
+  if (lower === 'self') {
     return selfClass === null ? MIXED : phpType(classTypeName(selfClass));
+  }
+  if (STATIC_TYPES.has(lower)) {
+    return selfClass === null ? MIXED : phpType('static');
   }
   const keyword = KEYWORDS[lower];
   if (keyword !== undefined) {
     return phpType(keyword);
   }
+  const shape = /^(?:array|list|non-empty-array|non-empty-list)\{([\s\S]*)\}$/i.exec(text);
+  if (shape?.[1] !== undefined) {
+    return parseShape(shape[1], resolveClass, selfClass);
+  }
   if (!/^\\?[A-Za-z_][\w\\]*$/.test(text)) {
-    // Shapes and other advanced syntax, e.g. `array{id: int}`.
-    return /^array\{/i.test(text) ? phpType('array') : MIXED;
+    // Other advanced syntax, e.g. `callable(int): string` or `'a'|'b'`.
+    return MIXED;
   }
   return phpType(classTypeName(resolveClass(text)));
+}
+
+/**
+ * Reads the inside of an array shape: `0: string, 1: int`, `id: int, name?: string` or
+ * `string, int` (the keys are then 0, 1...).
+ */
+function parseShape(
+  body: string,
+  resolveClass: ClassNameResolver,
+  selfClass: string | null,
+): PhpType {
+  const entries = splitTopLevel(body, ',').map((entry, index): [string, PhpType] => {
+    const [key, typeText] = splitShapeEntry(entry);
+    const name =
+      key === null ? String(index) : key.replace(/\?$/, '').replace(/^['"](.*)['"]$/, '$1');
+    return [name, parseDocType(typeText, resolveClass, selfClass)];
+  });
+  return entries.length === 0 ? phpType('array') : phpType(arrayShape(entries));
+}
+
+/** `name?: string` gives `['name?', 'string']`, `string` gives `[null, 'string']`. */
+function splitShapeEntry(entry: string): [string | null, string] {
+  let depth = 0;
+  for (let index = 0; index < entry.length; index += 1) {
+    const char = entry.charAt(index);
+    if ('<({['.includes(char)) {
+      depth += 1;
+    } else if ('>)}]'.includes(char)) {
+      depth -= 1;
+    } else if (char === ':' && depth === 0 && entry.charAt(index + 1) !== ':') {
+      return [entry.slice(0, index).trim(), entry.slice(index + 1).trim()];
+    }
+  }
+  return [null, entry.trim()];
 }
 
 /** `Product` gives `Product[]`. Items of unknown type give a plain `array`. */
@@ -97,27 +141,4 @@ export function arrayOf(itemType: PhpType): PhpType {
     return phpType('array');
   }
   return phpType(...itemType.map((name) => `${name}[]`));
-}
-
-/** Splits on a separator that isn't inside brackets: `array<int, A>|B` on `|`. */
-function splitTopLevel(text: string, separator: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let current = '';
-
-  for (const char of text) {
-    if ('<({['.includes(char)) {
-      depth += 1;
-    } else if ('>)}]'.includes(char)) {
-      depth -= 1;
-    }
-    if (char === separator && depth === 0) {
-      parts.push(current.trim());
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-  parts.push(current.trim());
-  return parts.filter((part) => part !== '');
 }
