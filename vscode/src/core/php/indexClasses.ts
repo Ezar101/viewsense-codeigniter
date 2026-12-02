@@ -43,6 +43,7 @@ export function buildClassIndex(files: Iterable<{ code: string; path: string }>)
  */
 export function indexFile(code: string, fileName: string, index: ClassIndex): void {
   const names = new NameContext();
+  const isAutoload = AUTOLOAD_FILE.test(fileName.replaceAll('\\', '/'));
   const builders: ClassBuilder[] = [];
   let functionDepth = 0;
   // Declared types only depend on names: other classes aren't needed yet.
@@ -69,6 +70,8 @@ export function indexFile(code: string, fileName: string, index: ClassIndex): vo
         readConstants(node, context, (name, type) => {
           index.addConstant(name, type);
         });
+      } else if (node.kind === 'assign' && isAutoload && functionDepth === 0) {
+        trackAutoload(node, index);
       } else if (node.kind === 'assign' && functionDepth > 0) {
         trackPropertyAssignment(node, builders.at(-1), context);
       }
@@ -318,6 +321,33 @@ function finishClass(builder: ClassBuilder): ClassInfo {
   };
 }
 
+/**
+ * CodeIgniter 3's `application/config/autoload.php`, or its version for one environment such as
+ * `config/production/autoload.php`.
+ */
+const AUTOLOAD_FILE = /(?:^|\/)config\/(?:[^/]+\/)?autoload\.php$/i;
+
+/**
+ * Records what `$autoload['model']`, `['libraries']` and `['drivers']` load in CodeIgniter 3, the
+ * same way as the loader calls: `$autoload['model'] = ['product_model' => 'products'];`.
+ */
+function trackAutoload(node: PhpNode, index: ClassIndex): void {
+  const left = node.left;
+  if (!isNode(left) || left.kind !== 'offsetlookup' || variableName(left.what) !== 'autoload') {
+    return;
+  }
+  const section = stringValue(left.offset);
+  if (section === 'model') {
+    for (const { name, alias } of loadedNames(node.right, null)) {
+      addLoaded(index, name, alias, false);
+    }
+  } else if (section === 'libraries' || section === 'drivers') {
+    for (const { name, alias } of loadedNames(node.right, null)) {
+      addLoaded(index, name, alias, true);
+    }
+  }
+}
+
 /** Records what `...->load->model()`, `->library()` and `->database()` add in CodeIgniter 3. */
 function trackLoaderCall(node: PhpNode, index: ClassIndex): void {
   const what = node.what;
@@ -349,20 +379,31 @@ function trackLoaderCall(node: PhpNode, index: ClassIndex): void {
  * CodeIgniter 3 rules: the class name is the file name with a capital first letter. A model is
  * reached by its name as written, a library by its name in lowercase, unless an alias is given.
  */
-function addLoaded(
-  index: ClassIndex,
-  path: string,
-  alias: string | null,
-  lowercase: boolean,
-): void {
+function addLoaded(index: ClassIndex, path: string, alias: string | null, library: boolean): void {
   const fileName = path.split('/').at(-1) ?? path;
   if (fileName === '') {
     return;
   }
-  const className = fileName.charAt(0).toUpperCase() + fileName.slice(1);
-  const property = alias ?? (lowercase ? fileName.toLowerCase() : fileName);
-  index.addInstanceProperty(property, phpType(classTypeName(className)));
+  if (!library) {
+    const className = fileName.charAt(0).toUpperCase() + fileName.slice(1);
+    index.addInstanceProperty(alias ?? fileName, phpType(classTypeName(className)));
+    return;
+  }
+
+  const lowercase = fileName.toLowerCase();
+  if (lowercase === 'database') {
+    // `$autoload['libraries'] = ['database']` connects to the database, as `$this->load->database()`.
+    index.addInstanceProperty('db', phpType(classTypeName('CI_DB_query_builder')));
+    return;
+  }
+  index.addLibrary(alias ?? CI3_LIBRARY_PROPERTIES.get(lowercase) ?? lowercase, fileName);
 }
+
+/** Libraries that CodeIgniter 3 puts under a shorter property name. */
+const CI3_LIBRARY_PROPERTIES: ReadonlyMap<string, string> = new Map([
+  ['unit_test', 'unit'],
+  ['user_agent', 'agent'],
+]);
 
 /**
  * What a loader call loads: `'cart'` with its alias argument, or an array such as

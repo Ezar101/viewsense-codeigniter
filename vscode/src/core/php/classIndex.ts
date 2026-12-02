@@ -61,6 +61,38 @@ const MODEL_CHAIN_METHODS = new Set([
   'onlydeleted',
 ]);
 
+/** CodeIgniter 3's default `$config['subclass_prefix']`, for classes such as `MY_Session`. */
+const CI3_SUBCLASS_PREFIX = 'MY_';
+
+/** Libraries and drivers in CodeIgniter 3's `system/libraries`, by lowercase name. */
+const CI3_SYSTEM_LIBRARIES: ReadonlyMap<string, string> = new Map(
+  [
+    'Cache',
+    'Calendar',
+    'Cart',
+    'Email',
+    'Encrypt',
+    'Encryption',
+    'Form_validation',
+    'FTP',
+    'Image_lib',
+    'Migration',
+    'Pagination',
+    'Parser',
+    'Profiler',
+    'Session',
+    'Table',
+    'Trackback',
+    'Typography',
+    'Unit_test',
+    'Upload',
+    'User_agent',
+    'Xmlrpc',
+    'Xmlrpcs',
+    'Zip',
+  ].map((name) => [name.toLowerCase(), `CI_${name}`]),
+);
+
 /** Guards against `class A extends B` / `class B extends A` loops in broken code. */
 const MAX_PARENTS = 32;
 
@@ -78,6 +110,8 @@ export class ClassIndex {
    * CodeIgniter instance, so any controller, model or view can reach it through `$this`.
    */
   private readonly instanceProperties = new Map<string, PhpType>();
+  /** Libraries loaded under each property name, e.g. `session` to `session`. */
+  private readonly libraries = new Map<string, Set<string>>();
   /** Return types of the project's own functions (helpers), keyed by lowercase short name. */
   private readonly functions = new Map<string, PhpType>();
   /** Types of global constants (`define()` and `const`), keyed by short name. */
@@ -130,8 +164,35 @@ export class ClassIndex {
     this.instanceProperties.set(name, known === undefined ? type : unionTypes(known, type));
   }
 
+  /**
+   * A CodeIgniter 3 library, e.g. `form_validation` reached as `$this->form_validation`. Its class
+   * is resolved once every file is read, because it depends on the classes of the project.
+   */
+  addLibrary(property: string, library: string): void {
+    const known = this.libraries.get(property) ?? new Set<string>();
+    known.add(library);
+    this.libraries.set(property, known);
+  }
+
   instanceProperty(name: string): PhpType | undefined {
-    return this.instanceProperties.get(name);
+    const types = [
+      ...[...(this.libraries.get(name) ?? [])].map((library) =>
+        phpType(classTypeName(this.libraryClass(library))),
+      ),
+      ...[this.instanceProperties.get(name)].filter((type) => type !== undefined),
+    ];
+    return types.length === 0 ? undefined : types.reduce((all, type) => unionTypes(all, type));
+  }
+
+  /**
+   * The class CodeIgniter 3 creates for a library: your `MY_Session` extension, your own class,
+   * your replacement `CI_Session`, then the framework class.
+   */
+  private libraryClass(library: string): string {
+    const name = library.charAt(0).toUpperCase() + library.slice(1);
+    const candidates = [`${CI3_SUBCLASS_PREFIX}${name}`, name, `CI_${name}`];
+    const own = candidates.find((candidate) => this.classes.has(key(candidate)));
+    return own ?? CI3_SYSTEM_LIBRARIES.get(library.toLowerCase()) ?? name;
   }
 
   /**
@@ -190,7 +251,15 @@ export class ClassIndex {
 
   /** Everything CodeIgniter 3 loaded into its instance, by property name. */
   get loadedProperties(): ReadonlyMap<string, PhpType> {
-    return this.instanceProperties;
+    const names = new Set([...this.instanceProperties.keys(), ...this.libraries.keys()]);
+    const properties = new Map<string, PhpType>();
+    for (const name of names) {
+      const type = this.instanceProperty(name);
+      if (type !== undefined) {
+        properties.set(name, type);
+      }
+    }
+    return properties;
   }
 
   /** Classes that extend `ancestor`, directly or through other project classes. */

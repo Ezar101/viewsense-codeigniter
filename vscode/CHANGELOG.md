@@ -15,6 +15,19 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   `$this->` completes as soon as you start typing it. This matters most in CodeIgniter 3
   projects, where views often never use `$this`.
 
+### Added
+
+- CodeIgniter 3: models, libraries and drivers listed in `config/autoload.php` are known, like
+  those loaded with `$this->load->model()` and `$this->load->library()`. A `database` library
+  gives `$this->db`.
+
+### Fixed
+
+- CodeIgniter 3: framework libraries have their real class. `$this->session` is
+  `\CI_Session` and `$this->form_validation` is `\CI_Form_validation`, or your `MY_Session`
+  extension when the project has one. `user_agent` and `unit_test` are reached as `$this->agent`
+  and `$this->unit`, as in CodeIgniter.
+
 ## [0.1.2] - 2026-12-02
 
 Better types, after testing on real CodeIgniter 3 and 4 projects.

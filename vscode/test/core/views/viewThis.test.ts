@@ -73,7 +73,7 @@ describe('ci3ViewProperties', () => {
 
     expect(typeOf('load')).toBe('\\CI_Loader');
     expect(typeOf('input')).toBe('\\CI_Input');
-    expect(typeOf('session')).toBe('\\Session');
+    expect(typeOf('session')).toBe('\\CI_Session');
     expect(typeOf('title')).toBe('string|null');
     // A view can't know which controller renders it: MY_Controller says Cart, Shop says Basket.
     expect(typeOf('cart')).toBe('\\Basket|\\Cart');

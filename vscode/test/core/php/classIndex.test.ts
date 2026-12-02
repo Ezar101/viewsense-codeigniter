@@ -193,10 +193,57 @@ describe('CodeIgniter 3 loader', () => {
       users: '\\User_model',
       orders: '\\Order_model',
       categories: '\\Category_model',
-      cart: '\\Cart',
-      mailer: '\\Email',
+      cart: '\\CI_Cart',
+      mailer: '\\CI_Email',
       db: '\\CI_DB_query_builder',
     });
+  });
+
+  it('reads models, libraries and drivers from config/autoload.php', () => {
+    const autoload = `<?php
+      $autoload['libraries'] = array('database', 'session', 'form_validation', 'notifier', 'user_agent' => 'ua');
+      $autoload['drivers'] = array('cache');
+      $autoload['helper'] = ['url'];
+      $autoload['model'] = ['SiteConfiguration_model' => 'siteconfig', 'product_model'];
+    `;
+    const classes = buildClassIndex([
+      { path: 'application/config/autoload.php', code: autoload },
+      { path: 'application/libraries/Notifier.php', code: '<?php class Notifier {}' },
+      { path: 'application/libraries/MY_Session.php', code: '<?php class MY_Session {}' },
+    ]);
+    const types = Object.fromEntries(
+      [...classes.loadedProperties].map(([name, type]) => [name, formatType(type)]),
+    );
+
+    expect(types).toEqual({
+      db: '\\CI_DB_query_builder',
+      session: '\\MY_Session',
+      form_validation: '\\CI_Form_validation',
+      notifier: '\\Notifier',
+      ua: '\\CI_User_agent',
+      cache: '\\CI_Cache',
+      siteconfig: '\\SiteConfiguration_model',
+      product_model: '\\Product_model',
+    });
+  });
+
+  it('ignores $autoload outside config/autoload.php', () => {
+    const classes = buildClassIndex([
+      {
+        path: 'application/controllers/Shop.php',
+        code: "<?php $autoload['model'] = ['order_model'];",
+      },
+    ]);
+    expect(classes.loadedProperties.size).toBe(0);
+  });
+
+  it('gives the property name CodeIgniter uses for user_agent and unit_test', () => {
+    const controller =
+      "class Shop { function index() { $this->load->library(['user_agent', 'unit_test']); } }";
+    const classes = buildClassIndex([
+      { path: 'application/controllers/Shop.php', code: `<?php ${controller}` },
+    ]);
+    expect([...classes.loadedProperties.keys()].sort()).toEqual(['agent', 'unit']);
   });
 
   it('shares loaded models with other files and with views', () => {
