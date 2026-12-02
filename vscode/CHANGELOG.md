@@ -25,7 +25,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 - CodeIgniter 3: framework libraries have their real class. `$this->session` is
   `\CI_Session` and `$this->form_validation` is `\CI_Form_validation`, or your `MY_Session`
-  extension when the project has one. `user_agent` and `unit_test` are reached as `$this->agent`
+  extension when the project has one. A custom `$config['subclass_prefix']` in
+  `config/config.php` is read too. `user_agent` and `unit_test` are reached as `$this->agent`
   and `$this->unit`, as in CodeIgniter.
 
 ## [0.1.2] - 2026-12-02

@@ -43,7 +43,7 @@ export function buildClassIndex(files: Iterable<{ code: string; path: string }>)
  */
 export function indexFile(code: string, fileName: string, index: ClassIndex): void {
   const names = new NameContext();
-  const isAutoload = AUTOLOAD_FILE.test(fileName.replaceAll('\\', '/'));
+  const configFile = ci3ConfigFile(fileName);
   const builders: ClassBuilder[] = [];
   let functionDepth = 0;
   // Declared types only depend on names: other classes aren't needed yet.
@@ -70,8 +70,8 @@ export function indexFile(code: string, fileName: string, index: ClassIndex): vo
         readConstants(node, context, (name, type) => {
           index.addConstant(name, type);
         });
-      } else if (node.kind === 'assign' && isAutoload && functionDepth === 0) {
-        trackAutoload(node, index);
+      } else if (node.kind === 'assign' && configFile !== null && functionDepth === 0) {
+        trackConfig(node, configFile, index);
       } else if (node.kind === 'assign' && functionDepth > 0) {
         trackPropertyAssignment(node, builders.at(-1), context);
       }
@@ -322,10 +322,35 @@ function finishClass(builder: ClassBuilder): ClassInfo {
 }
 
 /**
- * CodeIgniter 3's `application/config/autoload.php`, or its version for one environment such as
- * `config/production/autoload.php`.
+ * CodeIgniter 3 configuration files ViewSense reads, in `config/` or in the folder of one
+ * environment such as `config/production/`.
  */
-const AUTOLOAD_FILE = /(?:^|\/)config\/(?:[^/]+\/)?autoload\.php$/i;
+const CONFIG_FILE = /(?:^|\/)config\/(?:[^/]+\/)?(autoload|config)\.php$/i;
+
+function ci3ConfigFile(fileName: string): 'autoload' | 'config' | null {
+  const name = CONFIG_FILE.exec(fileName.replaceAll('\\', '/'))?.[1]?.toLowerCase();
+  return name === 'autoload' || name === 'config' ? name : null;
+}
+
+/** Reads `$autoload[...]` in `autoload.php` and `$config['subclass_prefix']` in `config.php`. */
+function trackConfig(node: PhpNode, file: 'autoload' | 'config', index: ClassIndex): void {
+  if (file === 'autoload') {
+    trackAutoload(node, index);
+    return;
+  }
+  const left = node.left;
+  if (
+    isNode(left) &&
+    left.kind === 'offsetlookup' &&
+    variableName(left.what) === 'config' &&
+    stringValue(left.offset) === 'subclass_prefix'
+  ) {
+    const prefix = stringValue(node.right);
+    if (prefix !== null && prefix !== '') {
+      index.addSubclassPrefix(prefix);
+    }
+  }
+}
 
 /**
  * Records what `$autoload['model']`, `['libraries']` and `['drivers']` load in CodeIgniter 3, the

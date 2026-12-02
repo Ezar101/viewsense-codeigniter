@@ -119,8 +119,6 @@ for every setting, including custom folder names.
 - ViewSense only follows calls whose view name is a plain string, such as `'products/list'`.
 - A method that passes its own `$data` parameter to a layout needs a `layout` entry in
   `.viewsense.json`.
-- CodeIgniter 3: a library extension is found with the default `MY_` prefix only, not a custom
-  `$config['subclass_prefix']`.
 
 ## License
 

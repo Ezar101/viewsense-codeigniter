@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildClassIndex } from '../../../src/core/php/indexClasses';
-import { formatType } from '../../../src/core/types/phpType';
+import { formatType, MIXED } from '../../../src/core/types/phpType';
 import type { ViewCallRule } from '../../../src/core/project/config';
 import { analyzeViewFile } from '../../../src/core/views/findViewCalls';
 
@@ -225,6 +225,21 @@ describe('CodeIgniter 3 loader', () => {
       siteconfig: '\\SiteConfiguration_model',
       product_model: '\\Product_model',
     });
+  });
+
+  it('finds library extensions with the subclass_prefix of config/config.php', () => {
+    const classes = buildClassIndex([
+      { path: 'application/config/config.php', code: "<?php $config['subclass_prefix'] = 'App_';" },
+      {
+        path: 'application/config/autoload.php',
+        code: "<?php $autoload['libraries'] = ['session', 'email'];",
+      },
+      { path: 'application/libraries/App_Session.php', code: '<?php class App_Session {}' },
+      // With a custom prefix, CodeIgniter ignores MY_ classes.
+      { path: 'application/libraries/MY_Email.php', code: '<?php class MY_Email {}' },
+    ]);
+    expect(formatType(classes.instanceProperty('session') ?? MIXED)).toBe('\\App_Session');
+    expect(formatType(classes.instanceProperty('email') ?? MIXED)).toBe('\\CI_Email');
   });
 
   it('ignores $autoload outside config/autoload.php', () => {

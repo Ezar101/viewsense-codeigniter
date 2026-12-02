@@ -62,7 +62,7 @@ const MODEL_CHAIN_METHODS = new Set([
 ]);
 
 /** CodeIgniter 3's default `$config['subclass_prefix']`, for classes such as `MY_Session`. */
-const CI3_SUBCLASS_PREFIX = 'MY_';
+const CI3_DEFAULT_SUBCLASS_PREFIX = 'MY_';
 
 /** Libraries and drivers in CodeIgniter 3's `system/libraries`, by lowercase name. */
 const CI3_SYSTEM_LIBRARIES: ReadonlyMap<string, string> = new Map(
@@ -112,6 +112,8 @@ export class ClassIndex {
   private readonly instanceProperties = new Map<string, PhpType>();
   /** Libraries loaded under each property name, e.g. `session` to `session`. */
   private readonly libraries = new Map<string, Set<string>>();
+  /** `$config['subclass_prefix']` values, one per environment that sets it. */
+  private readonly subclassPrefixes = new Set<string>();
   /** Return types of the project's own functions (helpers), keyed by lowercase short name. */
   private readonly functions = new Map<string, PhpType>();
   /** Types of global constants (`define()` and `const`), keyed by short name. */
@@ -174,6 +176,11 @@ export class ClassIndex {
     this.libraries.set(property, known);
   }
 
+  /** CodeIgniter 3's `$config['subclass_prefix']`, e.g. `App_` for an `App_Session` extension. */
+  addSubclassPrefix(prefix: string): void {
+    this.subclassPrefixes.add(prefix);
+  }
+
   instanceProperty(name: string): PhpType | undefined {
     const types = [
       ...[...(this.libraries.get(name) ?? [])].map((library) =>
@@ -185,12 +192,14 @@ export class ClassIndex {
   }
 
   /**
-   * The class CodeIgniter 3 creates for a library: your `MY_Session` extension, your own class,
-   * your replacement `CI_Session`, then the framework class.
+   * The class CodeIgniter 3 creates for a library: your `MY_Session` extension (with your
+   * `subclass_prefix`), your own class, your replacement `CI_Session`, then the framework class.
    */
   private libraryClass(library: string): string {
     const name = library.charAt(0).toUpperCase() + library.slice(1);
-    const candidates = [`${CI3_SUBCLASS_PREFIX}${name}`, name, `CI_${name}`];
+    const prefixes =
+      this.subclassPrefixes.size === 0 ? [CI3_DEFAULT_SUBCLASS_PREFIX] : [...this.subclassPrefixes];
+    const candidates = [...prefixes.map((prefix) => `${prefix}${name}`), name, `CI_${name}`];
     const own = candidates.find((candidate) => this.classes.has(key(candidate)));
     return own ?? CI3_SYSTEM_LIBRARIES.get(library.toLowerCase()) ?? name;
   }
