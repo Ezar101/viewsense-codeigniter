@@ -69,6 +69,9 @@ The details of each run are in the **ViewSense** output channel.
 
 ### `$this` in views
 
+Every view that has a block also gets a `$this` line, so `$this->` completes even before the
+view uses it. A view that receives no variable gets a block only when it uses `$this`.
+
 ViewSense describes `$this` with a class it generates in the `.viewsense/` folder. The folder
 holds its own `.gitignore`, so Git ignores it.
 

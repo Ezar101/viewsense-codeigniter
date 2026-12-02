@@ -42,8 +42,9 @@ later without touching the rest of the code.
 loaded models and libraries. No existing class describes that.
 
 **Decision.** Generate `.viewsense/ci3_view.php` with a `ViewSense_CI3_View` class that extends
-`CI_Loader` and lists these properties with `@property`. Views that use `$this` get
-`/** @var \ViewSense_CI3_View $this */`.
+`CI_Loader` and lists these properties with `@property`. Every view that has a block, and every
+view that uses `$this`, gets `/** @var \ViewSense_CI3_View $this */`. Since 0.1.3, a view gets it
+even before it uses `$this`, so `$this->` completes as soon as you type it.
 
 **Why.** A PHP language server can only learn about properties from a class. One class per
 project keeps things simple: a view can't know which controller renders it, so it gets the

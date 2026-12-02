@@ -105,7 +105,9 @@ describe('detectProject', () => {
 
 describe('analyzeProject', () => {
   it('gives the variables of each CodeIgniter 3 view file, merged across controllers', async () => {
-    // `site_name` comes from `$this->load->vars()` in MY_Controller.
+    // `site_name` comes from `$this->load->vars()` in MY_Controller. Every view with a block also
+    // gets `$this`, even when it doesn't use it yet.
+    const ci3This = { this: '\\ViewSense_CI3_View' };
     const listVariables = {
       site_name: 'string',
       title: 'string|null',
@@ -113,14 +115,16 @@ describe('analyzeProject', () => {
       page: 'int|string',
     };
     expect(await analyzeFixture('ci3')).toEqual({
-      'application/views/products/list.php': { this: '\\ViewSense_CI3_View', ...listVariables },
+      'application/views/products/list.php': { ...ci3This, ...listVariables },
       'application/views/products/show.php': {
+        ...ci3This,
         site_name: 'string',
         product: '\\Product|null',
         in_cart: 'bool',
       },
       // From `$this->render()`, declared in .viewsense.json.
       'application/views/products/form.php': {
+        ...ci3This,
         site_name: 'string',
         title: 'string',
         errors: 'array',
@@ -128,7 +132,7 @@ describe('analyzeProject', () => {
       },
       // The render() rule names this layout: it gets the same data as products/form.
       'application/views/layouts/main.php': {
-        this: '\\ViewSense_CI3_View',
+        ...ci3This,
         site_name: 'string',
         content: 'mixed',
         title: 'string',
@@ -137,31 +141,34 @@ describe('analyzeProject', () => {
       },
       // `$product` from the foreach of products/list. The partial uses none of the variables it
       // inherits from products/list, so it doesn't list them.
-      'application/views/partials/product_card.php': { product: '\\Product' },
+      'application/views/partials/product_card.php': { ...ci3This, product: '\\Product' },
       // From `include_view()`, declared in .viewsense.json.
-      'application/views/partials/pagination.php': { page: 'int|string' },
+      'application/views/partials/pagination.php': { ...ci3This, page: 'int|string' },
     });
   });
 
   it('gives the variables of each CodeIgniter 4 view file', async () => {
+    const ci4This = { this: '\\ViewSense_CI4_View' };
     expect(await analyzeFixture('ci4')).toEqual({
       'app/Views/products/index.php': {
-        this: '\\ViewSense_CI4_View',
+        ...ci4This,
         title: 'string',
         products: '\\App\\Entities\\Product[]',
       },
-      'app/Views/products/show.php': {
-        this: '\\ViewSense_CI4_View',
-        product: '\\App\\Entities\\Product|null',
-      },
+      'app/Views/products/show.php': { ...ci4This, product: '\\App\\Entities\\Product|null' },
       'app/Views/products/form.php': {
+        ...ci4This,
         title: 'string',
         product: '\\App\\Entities\\Product',
         errors: 'array',
       },
-      'app/Views/layouts/main.php': { this: '\\ViewSense_CI4_View' },
+      // No variable, but the layout uses `$this->renderSection()`.
+      'app/Views/layouts/main.php': ci4This,
       // From products/index (view() in a foreach) and products/show ($this->include()).
-      'app/Views/partials/product_card.php': { product: '\\App\\Entities\\Product|null' },
+      'app/Views/partials/product_card.php': {
+        ...ci4This,
+        product: '\\App\\Entities\\Product|null',
+      },
     });
   });
 
@@ -202,7 +209,11 @@ describe('analyzeProject', () => {
 
     const { views } = await analyzeProject(project, files);
     // `fromA` comes back to a.php through b.php, but a.php never uses it.
-    expect([...(views.get('app/Views/a.php')?.keys() ?? [])].sort()).toEqual(['fromB', 'n']);
+    expect([...(views.get('app/Views/a.php')?.keys() ?? [])].sort()).toEqual([
+      'fromB',
+      'n',
+      'this',
+    ]);
   });
 
   it('keeps the inherited variables a partial uses, through nested partials', async () => {
@@ -220,9 +231,9 @@ describe('analyzeProject', () => {
     const { views } = await analyze(files);
     const names = (path: string): string[] => [...(views.get(path)?.keys() ?? [])].sort();
 
-    expect(names('app/Views/shop.php')).toEqual(['count', 'title', 'user']);
-    expect(names('app/Views/partials/header.php')).toEqual(['active', 'title']);
-    expect(names('app/Views/partials/user_menu.php')).toEqual(['user']);
+    expect(names('app/Views/shop.php')).toEqual(['count', 'this', 'title', 'user']);
+    expect(names('app/Views/partials/header.php')).toEqual(['active', 'this', 'title']);
+    expect(names('app/Views/partials/user_menu.php')).toEqual(['this', 'user']);
     expect(formatType(views.get('app/Views/partials/user_menu.php')?.get('user') ?? [])).toBe(
       '\\App\\User',
     );
@@ -239,11 +250,24 @@ describe('analyzeProject', () => {
     ]);
   });
 
-  it('generates no file when no view uses $this', async () => {
+  it('gives $this to a view with variables even when it does not use $this yet', async () => {
     const files = memoryFiles({
       spark: '',
       'app/Controllers/Home.php': "<?php view('home', ['a' => 1]);",
       'app/Views/home.php': '<p><?= $a ?></p>',
+      'app/Views/about.php': '<p>About us</p>',
+    });
+    const { views, generatedFiles } = await analyze(files);
+
+    expect([...(views.get('app/Views/home.php')?.keys() ?? [])].sort()).toEqual(['a', 'this']);
+    expect(views.has('app/Views/about.php')).toBe(false);
+    expect([...generatedFiles.keys()]).toContain('.viewsense/ci4_view.php');
+  });
+
+  it('generates no file when no view has a block', async () => {
+    const files = memoryFiles({
+      spark: '',
+      'app/Views/about.php': '<p>About us</p>',
     });
     expect((await analyze(files)).generatedFiles.size).toBe(0);
   });

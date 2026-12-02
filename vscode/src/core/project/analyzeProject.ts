@@ -45,7 +45,7 @@ const MAX_ROUNDS = 10;
 
 /**
  * Reads every PHP file of the application, finds the view calls and gives the variables each
- * view file receives, including `$this` when the view uses it. A view that still has a block but
+ * view file receives, plus `$this` for every view with a block or using it. A view that still has a block but
  * no longer receives anything gets an empty list, so the caller removes its block.
  */
 export async function analyzeProject(
@@ -129,10 +129,12 @@ export async function analyzeProject(
     ),
   ].sort();
 
-  // Our own block mentions `$this`, so look at the view without it.
+  // `$this` goes in every view that has a block, so that `$this->` completes even in a view that
+  // doesn't use it yet, and in views that use it (our own block mentions `$this`, so look at the
+  // view without it). A view with neither keeps no block.
   const viewsUsingThis = sources
     .filter(({ path }) => isView(path))
-    .filter(({ code }) => usesThis(removeHintBlock(code)))
+    .filter(({ code, path }) => (views.get(path)?.size ?? 0) > 0 || usesThis(removeHintBlock(code)))
     .map(({ path }) => path);
   for (const path of viewsUsingThis) {
     views.set(path, new Map([...(views.get(path) ?? []), ['this', viewThisType(project.version)]]));

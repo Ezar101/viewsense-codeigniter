@@ -7,6 +7,14 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-02
+
+### Changed
+
+- `$this` is typed in every view that has a block, not only in views that already use it, so
+  `$this->` completes as soon as you start typing it. This matters most in CodeIgniter 3
+  projects, where views often never use `$this`.
+
 ## [0.1.2] - 2026-12-02
 
 Better types, after testing on real CodeIgniter 3 and 4 projects.
@@ -70,7 +78,8 @@ First preview release.
 - `.viewsense.json` for your own render methods and helpers.
 - Update on save (`viewsense.updateOnSave`) and warnings on out-of-date blocks.
 
-[Unreleased]: https://github.com/Ezar101/viewsense-codeigniter/compare/vscode-v0.1.2...HEAD
+[Unreleased]: https://github.com/Ezar101/viewsense-codeigniter/compare/vscode-v0.1.3...HEAD
+[0.1.3]: https://github.com/Ezar101/viewsense-codeigniter/compare/vscode-v0.1.2...vscode-v0.1.3
 [0.1.2]: https://github.com/Ezar101/viewsense-codeigniter/compare/vscode-v0.1.1...vscode-v0.1.2
 [0.1.1]: https://github.com/Ezar101/viewsense-codeigniter/compare/vscode-v0.1.0...vscode-v0.1.1
 [0.1.0]: https://github.com/Ezar101/viewsense-codeigniter/releases/tag/vscode-v0.1.0
