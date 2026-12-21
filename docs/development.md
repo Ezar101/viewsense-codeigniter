@@ -2,7 +2,8 @@
 
 ## VS Code extension
 
-The extension lives in [`vscode/`](../vscode/). You need Node.js 22.12 or later.
+The extension lives in [`vscode/`](../vscode/). You need Node.js 24.5 or later. The
+extension itself still targets Node 22, the version inside VS Code 1.101.
 
 ```sh
 cd vscode

@@ -20,7 +20,7 @@ updates:
         versions: [">=1.102.0"]
       # @types/node must not get ahead of the Node.js that runs the extension inside VS Code,
       # or TypeScript would accept functions that don't exist there. VS Code 1.101 runs
-      # Node 22, and Vitest needs 22 or later.
+      # Node 22. The tools (CI, tests) run on Node 24, which doesn't change this.
       - dependency-name: "@types/node"
         versions: [">=23.0.0"]
   - package-ecosystem: github-actions

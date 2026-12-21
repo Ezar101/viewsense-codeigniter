@@ -27,7 +27,7 @@ The repository holds the VS Code extension in [`vscode/`](vscode/), the shared t
 [`fixtures/`](fixtures/) and the documentation in [`docs/`](docs/). The PhpStorm plugin will come
 later in `phpstorm/`.
 
-You need Node.js 22.12 or later and Git.
+You need Node.js 24.5 or later and Git.
 
 ```sh
 git clone https://github.com/Ezar101/viewsense-codeigniter.git
